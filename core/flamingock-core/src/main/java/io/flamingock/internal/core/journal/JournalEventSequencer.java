@@ -108,8 +108,8 @@ public class JournalEventSequencer {
             }
             nextSequence = tail.get().getStreamSequence() + 1;
             pendingConfirmation = false;
+            return write.get();
         }
-        return write.get();
     }
 
     @NotNull
