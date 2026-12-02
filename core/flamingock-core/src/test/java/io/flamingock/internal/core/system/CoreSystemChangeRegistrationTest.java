@@ -19,23 +19,31 @@ import io.flamingock.core.processor.system.CoreSystemChangeProvider;
 import io.flamingock.internal.common.core.preview.CodePreviewChange;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Diffs {@link SystemChangeClasses#ALL} (real class literals, in {@code flamingock-core}) against
+ * Diffs the real system change classes (class literals, in {@code flamingock-core}) against
  * {@code CoreSystemChangeProvider.getSystemChanges()} (fully-qualified strings, in
- * {@code flamingock-processor}) to catch drift between the two without hand-maintaining an expected-id
- * list here: adding or removing a system change only requires updating {@link SystemChangeClasses#ALL}
- * and {@code CoreSystemChangeProvider}'s spec list - if either is forgotten, this test fails.
+ * {@code flamingock-processor}) to catch drift between the two: if either side forgets to add, rename or
+ * remove an entry when the other one changes, this test fails. Renaming or deleting one of
+ * {@link #EXPECTED_SYSTEM_CHANGE_CLASSES} also breaks compilation of this test immediately, since they're
+ * referenced by real class literal rather than by string.
  */
 class CoreSystemChangeRegistrationTest {
 
+    private static final List<Class<?>> EXPECTED_SYSTEM_CHANGE_CLASSES = Arrays.asList(
+            JournalBackfillChange.class,
+            AuditCleanupChange.class
+    );
+
     @Test
     void systemChangeClassesMatchProviderRegistration() {
-        Set<String> fromClasses = SystemChangeClasses.ALL.stream()
+        Set<String> expected = EXPECTED_SYSTEM_CHANGE_CLASSES.stream()
                 .map(Class::getName)
                 .collect(Collectors.toSet());
 
@@ -43,7 +51,7 @@ class CoreSystemChangeRegistrationTest {
                 .map(CodePreviewChange::getSource)
                 .collect(Collectors.toSet());
 
-        assertEquals(fromClasses, fromProvider,
-                "SystemChangeClasses.ALL and CoreSystemChangeProvider's registered sources must match 1:1");
+        assertEquals(expected, fromProvider,
+                "Expected system change classes and CoreSystemChangeProvider's registered sources must match 1:1");
     }
 }

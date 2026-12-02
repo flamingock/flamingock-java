@@ -46,12 +46,10 @@ import java.util.stream.Collectors;
  * annotation-processor classpath, so pulling flamingock-core in here would leak it onto that classpath for
  * every project that merely applies the processor - changing what else the processor can see and resolve
  * while it runs (see {@code MultiModuleProcessingIT#builderClass} for a validator that depends on
- * flamingock-core being absent from exactly this classpath).
- * <p>
- * {@code io.flamingock.internal.core.system.SystemChangeClasses#ALL} (in {@code flamingock-core}) lists the
- * same classes by real class literal; a test in {@code flamingock-core}'s test scope (which may safely
- * depend on {@code flamingock-processor} - test classpath never leaks to consumers) diffs that list against
- * {@link #getSystemChanges()} to catch drift between the two at build time.
+ * flamingock-core being absent from exactly this classpath). A test in {@code flamingock-core}'s test
+ * scope (which may safely depend on {@code flamingock-processor} - test classpath never leaks to
+ * consumers) diffs the real class literals against {@link #getSystemChanges()} to catch drift between the
+ * two at build time.
  * <p>
  * Reserved order sequence: Mongock import {@code "00100"} (conditional, contributed by
  * {@code MongockAnnotationProcessorPlugin} when {@code mongock-support} is present), journal backfill
@@ -68,9 +66,8 @@ public final class CoreSystemChangeProvider {
             new TargetSystemDescriptor(PipelineHelper.AUDIT_STORE_TARGET_SYSTEM);
 
     /**
-     * One entry per core system change. Must stay in sync with
-     * {@code io.flamingock.internal.core.system.SystemChangeClasses#ALL} - a test in
-     * {@code flamingock-core} enforces that.
+     * One entry per core system change. Must stay in sync with the real system change classes in
+     * {@code flamingock-core} - a test there enforces that.
      */
     private static final List<SystemChangeSpec> SPECS = Arrays.asList(
             new SystemChangeSpec(
