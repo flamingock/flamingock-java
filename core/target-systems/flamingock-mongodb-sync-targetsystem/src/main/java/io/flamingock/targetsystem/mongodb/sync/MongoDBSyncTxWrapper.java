@@ -30,7 +30,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.function.Function;
 
-public class MongoDBSyncTxWrapper implements ExecutionWrapper {
+public class MongoDBSyncTxWrapper implements ExecutionWrapper.RepeatableFailureBoundary {
     private static final Logger logger = FlamingockLoggerFactory.getLogger("MongoTx");
 
     private final TransactionManager<ClientSession> sessionManager;
@@ -64,8 +64,48 @@ public class MongoDBSyncTxWrapper implements ExecutionWrapper {
         }
     }
 
+    private static final class RepeatableAttempt {
+        private RuntimeException operationFailure;
+        private RepeatableOperationFailure markedOperation;
+        private DatabaseTransactionException transactionFailure;
+        private boolean rolledBack;
+    }
+
+    @Override
+    public <CONTEXT extends RuntimeContext, RESULT> RESULT wrapRepeatableFailure(
+            CONTEXT context, Function<CONTEXT, RESULT> operation) {
+        RepeatableAttempt attempt = new RepeatableAttempt();
+        try {
+            return wrapExecutionInternal(context, ctx -> {
+                try {
+                    return operation.apply(ctx);
+                } catch (RepeatableOperationFailure marked) {
+                    attempt.markedOperation = marked;
+                    attempt.operationFailure = marked.getFailure();
+                    throw attempt.operationFailure;
+                }
+            }, attempt);
+        } catch (DatabaseTransactionException failure) {
+            // Reaching here means manager cleanup returned normally. The try-with-resources close
+            // adds a suppressed failure to the transaction exception if resource cleanup failed.
+            if (failure == attempt.transactionFailure && attempt.operationFailure != null
+                    && attempt.rolledBack && failure.getSuppressed().length == 0) {
+                throw new SafelyRepeatableFailure(attempt.markedOperation);
+            }
+            throw failure;
+        } catch (SafelyRepeatableFailure foreign) {
+            // A carrier thrown by setup or cleanup is not an approval issued by this boundary.
+            throw new IllegalStateException("MongoDB transaction did not authorize a retry", foreign);
+        }
+    }
+
     @Override
     public <CONTEXT extends RuntimeContext, RESULT> RESULT wrapExecution(CONTEXT executionContext, Function<CONTEXT, RESULT> operation) {
+        return wrapExecutionInternal(executionContext, operation, null);
+    }
+
+    private <CONTEXT extends RuntimeContext, RESULT> RESULT wrapExecutionInternal(
+            CONTEXT executionContext, Function<CONTEXT, RESULT> operation, RepeatableAttempt attempt) {
         LocalDateTime transactionStart = LocalDateTime.now();
         String sessionId = executionContext.getSessionId();
         Dependency clienteSessionDependency;
@@ -102,6 +142,9 @@ public class MongoDBSyncTxWrapper implements ExecutionWrapper {
                 try {
                     clientSession.abortTransaction();
                     rollbackStatus = DatabaseTransactionException.RollbackStatus.SUCCESS;
+                    if (attempt != null && e == attempt.operationFailure) {
+                        attempt.rolledBack = true;
+                    }
                     logger.info("MongoDB transaction rollback completed successfully after failure [duration={}]",
                             formatDuration(failureDuration));
                 } catch (Exception rollbackEx) {
@@ -110,7 +153,7 @@ public class MongoDBSyncTxWrapper implements ExecutionWrapper {
                             formatDuration(failureDuration), rollbackEx.getMessage(), rollbackEx);
                 }
 
-                throw new DatabaseTransactionException(
+                DatabaseTransactionException failure = new DatabaseTransactionException(
                         "MongoDB transaction failed during operation execution",
                         DatabaseTransactionException.TransactionState.FAILED,
                         null, // isolation level not applicable to MongoDB
@@ -121,6 +164,10 @@ public class MongoDBSyncTxWrapper implements ExecutionWrapper {
                         connectionInfo,
                         e
                 );
+                if (attempt != null && e == attempt.operationFailure) {
+                    attempt.transactionFailure = failure;
+                }
+                throw failure;
             }
 
         } finally {
