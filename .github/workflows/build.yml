@@ -19,7 +19,6 @@ jobs:
         with:
           java-version: '17'
           distribution: 'graalvm-community'
-          github-token: ${{ secrets.FLAMINGOCK_JRELEASER_GITHUB_TOKEN }}
 
       - name: Unit and Integration tests
         run: |
