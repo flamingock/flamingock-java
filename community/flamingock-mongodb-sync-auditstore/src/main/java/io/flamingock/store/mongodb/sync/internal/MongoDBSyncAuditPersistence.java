@@ -18,7 +18,6 @@ package io.flamingock.store.mongodb.sync.internal;
 import com.mongodb.client.ClientSession;
 import io.flamingock.internal.common.core.audit.AuditEntry;
 import io.flamingock.internal.common.core.context.RuntimeContext;
-import io.flamingock.internal.common.core.error.DatabaseTransactionException;
 import io.flamingock.internal.common.core.feature.Features;
 import io.flamingock.internal.common.core.journal.DuplicateStreamSequenceException;
 import io.flamingock.internal.common.core.journal.JournalEvent;
@@ -34,7 +33,7 @@ import io.flamingock.internal.util.id.RunnerId;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.function.Supplier;
+import java.util.function.Function;
 
 public class MongoDBSyncAuditPersistence extends AbstractCommunityAuditPersistence {
 
@@ -116,11 +115,11 @@ public class MongoDBSyncAuditPersistence extends AbstractCommunityAuditPersisten
     }
 
     private Result writeJournalAndAuditInTransaction(AuditEntry auditEntry) {
-        Result result = retryJournalTransaction(() -> {
+        Result result = retryJournalTransaction(attempt -> {
             RuntimeContext context = new BasicRuntimeContext("write-changeState-" + auditEntry.getChangeId());
-            return txWrapper.wrapExecution(context, runtimeContext -> {
+            return executeJournalTransaction(context, runtimeContext -> {
                 ClientSession session = runtimeContext.getContext().getRequiredDependencyValue(ClientSession.class);
-                appendEventFrom(auditEntry, session);
+                appendMarkedJournalEvent(auditEntry, session, attempt);
                 Result auditResult = auditRepository.save(session, auditEntry);
                 if (auditResult.isError()) {
                     throw new IllegalStateException("MongoDB history write failed", ((Result.Error) auditResult).getError());
@@ -158,20 +157,24 @@ public class MongoDBSyncAuditPersistence extends AbstractCommunityAuditPersisten
         return result;
     }
 
-    private Result retryJournalTransaction(Supplier<Result> transaction) {
+    private static final class JournalAttempt {
+        private ExecutionWrapper.RepeatableOperationFailure marked;
+    }
+
+    private Result retryJournalTransaction(Function<JournalAttempt, Result> transaction) {
         return journalEventSequencer.retryOnceOnCollision(journalEventStore::getMajorityCommittedTail, () -> {
+            JournalAttempt attempt = new JournalAttempt();
             try {
-                return transaction.get();
-            } catch (DatabaseTransactionException failure) {
-                // The wrapper has exited. Only a positively identified journal insert rejection with
-                // successful rollback and no session-close failure makes the whole attempt repeatable.
-                if (failure.getRollbackStatus() == DatabaseTransactionException.RollbackStatus.SUCCESS
-                        && failure.getSuppressed().length == 0
-                        && failure.getCause() instanceof DuplicateStreamSequenceException) {
-                    DuplicateStreamSequenceException collision = (DuplicateStreamSequenceException) failure.getCause();
-                    throw new DuplicateStreamSequenceException(collision.getStreamId(), collision.getStreamSequence(), failure);
+                return transaction.apply(attempt);
+            } catch (ExecutionWrapper.SafelyRepeatableFailure safe) {
+                if (txWrapper instanceof ExecutionWrapper.RepeatableFailureBoundary
+                        && attempt.marked != null && safe.getMarkedOperation() == attempt.marked) {
+                    throw safe.getFailure();
                 }
-                throw failure;
+                throw safe;
+            } catch (DuplicateStreamSequenceException unconfirmed) {
+                // A direct collision from an unsupported wrapper or its setup/cleanup is not proof of rollback.
+                throw new IllegalStateException("MongoDB transaction collision was not confirmed safe to retry", unconfirmed);
             }
         });
     }
@@ -201,15 +204,34 @@ public class MongoDBSyncAuditPersistence extends AbstractCommunityAuditPersisten
         if (!supportsTransactions) {
             return appendStandaloneAndConfirm(payload);
         }
-        Result result = retryJournalTransaction(() -> {
+        Result result = retryJournalTransaction(attempt -> {
             RuntimeContext context = new BasicRuntimeContext("append-journal-" + UUID.randomUUID());
-            return txWrapper.wrapExecution(context, runtimeContext -> {
+            return executeJournalTransaction(context, runtimeContext -> {
                 ClientSession session = runtimeContext.getContext().getRequiredDependencyValue(ClientSession.class);
-                return appendEventFrom(payload, session);
+                return appendMarkedJournalEvent(payload, session, attempt);
             });
         });
         journalEventSequencer.confirm();
         return result;
+    }
+
+    private Result executeJournalTransaction(RuntimeContext context, java.util.function.Function<RuntimeContext, Result> operation) {
+        if (txWrapper instanceof ExecutionWrapper.RepeatableFailureBoundary) {
+            return ((ExecutionWrapper.RepeatableFailureBoundary) txWrapper).wrapRepeatableFailure(context, operation);
+        }
+        return txWrapper.wrapExecution(context, operation);
+    }
+
+    private Result appendMarkedJournalEvent(AuditEntry payload, ClientSession session, JournalAttempt attempt) {
+        try {
+            return appendEventFrom(payload, session);
+        } catch (DuplicateStreamSequenceException collision) {
+            if (txWrapper instanceof ExecutionWrapper.RepeatableFailureBoundary) {
+                attempt.marked = new ExecutionWrapper.RepeatableOperationFailure(collision);
+                throw attempt.marked;
+            }
+            throw collision;
+        }
     }
 
     private Result appendEventFrom(AuditEntry payload, ClientSession session) {

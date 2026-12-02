@@ -85,4 +85,45 @@ public interface ExecutionWrapper {
      */
     <CONTEXT extends RuntimeContext, RESULT> RESULT wrapExecution(CONTEXT runtimeContext, Function<CONTEXT, RESULT> operation);
 
+    /** Opt-in boundary that identifies a marked operation failure only after a clean rollback and cleanup. */
+    interface RepeatableFailureBoundary extends ExecutionWrapper {
+        <CONTEXT extends RuntimeContext, RESULT> RESULT wrapRepeatableFailure(
+                CONTEXT runtimeContext, Function<CONTEXT, RESULT> operation);
+    }
+
+    /** Marks the specific operation failure the caller would like to repeat, not a boundary failure. */
+    final class RepeatableOperationFailure extends RuntimeException {
+        public RepeatableOperationFailure(RuntimeException failure) {
+            super(failure);
+        }
+
+        public RuntimeException getFailure() {
+            return (RuntimeException) getCause();
+        }
+    }
+
+    /** Confirms that the marked operation was rolled back and all boundary cleanup succeeded. */
+    final class SafelyRepeatableFailure extends RuntimeException {
+        private final RepeatableOperationFailure markedOperation;
+
+        public SafelyRepeatableFailure(RuntimeException failure) {
+            super(failure);
+            this.markedOperation = null;
+        }
+
+        public SafelyRepeatableFailure(RepeatableOperationFailure markedOperation) {
+            super(markedOperation.getFailure());
+            this.markedOperation = markedOperation;
+        }
+
+        public RuntimeException getFailure() {
+            return (RuntimeException) getCause();
+        }
+
+        /** Returns the exact operation marker approved by the boundary, if one was supplied. */
+        public RepeatableOperationFailure getMarkedOperation() {
+            return markedOperation;
+        }
+    }
+
 }

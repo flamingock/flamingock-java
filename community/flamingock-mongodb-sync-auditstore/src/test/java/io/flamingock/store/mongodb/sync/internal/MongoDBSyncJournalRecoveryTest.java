@@ -151,10 +151,11 @@ class MongoDBSyncJournalRecoveryTest {
         Result result = journalOnly ? persistence.appendEventFrom(payload) : persistence.writeEntry(payload);
 
         assertFalse(result.isError());
-        InOrder order = inOrder(rejected, journal, retried, audit);
+        InOrder order = inOrder(manager, rejected, journal, retried, audit);
         order.verify(journal).write(eq(rejected), argThat(event -> event.getStreamSequence() == 42L));
         order.verify(rejected).abortTransaction();
         order.verify(rejected).close();
+        order.verify(manager).closeSession(any(String.class));
         order.verify(journal).getMajorityCommittedTail("stream");
         order.verify(journal).write(eq(retried), argThat(event -> event.getStreamSequence() == 46L));
         if (journalOnly) {
@@ -165,6 +166,209 @@ class MongoDBSyncJournalRecoveryTest {
         }
         order.verify(retried).commitTransaction();
         assertEquals(47L, sequencer.newEvent(payload).getStreamSequence());
+    }
+
+    @Test
+    void secondCollisionIsSurfacedWithoutAnotherRetry() {
+        FeatureFlag.enable(Features.JOURNAL_EVENTS);
+        MongoDBSyncJournalEventStore journal = mock(MongoDBSyncJournalEventStore.class);
+        MongoDBSyncAuditRepository audit = mock(MongoDBSyncAuditRepository.class);
+        JournalEventSequencer sequencer = staleSequencer(journal);
+        ClientSession first = mock(ClientSession.class);
+        ClientSession second = mock(ClientSession.class);
+        @SuppressWarnings("unchecked")
+        TransactionManager<ClientSession> manager = mock(TransactionManager.class);
+        when(manager.startSession(any(String.class))).thenReturn(first, second);
+        MongoWriteException backend = driverCollision("unique_key_sequence", "{}");
+        DuplicateStreamSequenceException collision = new DuplicateStreamSequenceException("stream", 46L, backend);
+        when(journal.write(eq(first), any())).thenThrow(new DuplicateStreamSequenceException("stream", 42L));
+        when(journal.write(eq(second), any())).thenThrow(collision);
+        DuplicateStreamSequenceException surfaced = assertThrows(DuplicateStreamSequenceException.class,
+                () -> persistence(journal, audit, sequencer, manager).writeEntry(eventAt(42L).getData()));
+        assertSame(collision, surfaced);
+        assertSame(backend, surfaced.getCause());
+        verify(manager, org.mockito.Mockito.times(2)).startSession(any(String.class));
+        verify(journal).getMajorityCommittedTail("stream");
+        verifyNoInteractions(audit);
+    }
+
+    @Test
+    void cleanCollisionSurfacesOriginalWhenTailDoesNotConfirmIt() {
+        FeatureFlag.enable(Features.JOURNAL_EVENTS);
+        MongoDBSyncJournalEventStore journal = mock(MongoDBSyncJournalEventStore.class);
+        MongoDBSyncAuditRepository audit = mock(MongoDBSyncAuditRepository.class);
+        JournalEventSequencer sequencer = staleSequencer(journal);
+        when(journal.getMajorityCommittedTail("stream")).thenReturn(Optional.empty());
+        ClientSession session = mock(ClientSession.class);
+        @SuppressWarnings("unchecked")
+        TransactionManager<ClientSession> manager = mock(TransactionManager.class);
+        when(manager.startSession(any(String.class))).thenReturn(session);
+        MongoWriteException backend = driverCollision("unique_key_sequence", "{}");
+        DuplicateStreamSequenceException collision = new DuplicateStreamSequenceException("stream", 42L, backend);
+        when(journal.write(eq(session), any())).thenThrow(collision);
+
+        DuplicateStreamSequenceException surfaced = assertThrows(DuplicateStreamSequenceException.class,
+                () -> persistence(journal, audit, sequencer, manager).writeEntry(eventAt(42L).getData()));
+        assertSame(collision, surfaced);
+        assertSame(backend, surfaced.getCause());
+        verify(manager).closeSession(any(String.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"commit", "close", "cleanup", "setup"})
+    void nonOperationCollisionNeverRetries(String phase) {
+        FeatureFlag.enable(Features.JOURNAL_EVENTS);
+        MongoDBSyncJournalEventStore journal = mock(MongoDBSyncJournalEventStore.class);
+        MongoDBSyncAuditRepository audit = mock(MongoDBSyncAuditRepository.class);
+        JournalEventSequencer sequencer = staleSequencer(journal);
+        ClientSession session = mock(ClientSession.class);
+        @SuppressWarnings("unchecked")
+        TransactionManager<ClientSession> manager = mock(TransactionManager.class);
+        when(manager.startSession(any(String.class))).thenReturn(session);
+        DuplicateStreamSequenceException collision = new DuplicateStreamSequenceException("stream", 42L);
+        when(audit.save(eq(session), any())).thenReturn(Result.OK());
+        if (phase.equals("commit")) {
+            doThrow(collision).when(session).commitTransaction();
+        } else if (phase.equals("close")) {
+            doThrow(collision).when(session).close();
+        } else if (phase.equals("cleanup")) {
+            doThrow(collision).when(manager).closeSession(any(String.class));
+        } else {
+            doThrow(collision).when(session).startTransaction(any());
+        }
+        assertThrows(RuntimeException.class,
+                () -> persistence(journal, audit, sequencer, manager).writeEntry(eventAt(42L).getData()));
+        verify(journal, org.mockito.Mockito.never()).getMajorityCommittedTail(any());
+        verify(manager).startSession(any(String.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"close", "cleanup"})
+    void collisionWithCleanupFailureIsNotRetried(String phase) {
+        FeatureFlag.enable(Features.JOURNAL_EVENTS);
+        MongoDBSyncJournalEventStore journal = mock(MongoDBSyncJournalEventStore.class);
+        MongoDBSyncAuditRepository audit = mock(MongoDBSyncAuditRepository.class);
+        JournalEventSequencer sequencer = staleSequencer(journal);
+        ClientSession session = mock(ClientSession.class);
+        @SuppressWarnings("unchecked")
+        TransactionManager<ClientSession> manager = mock(TransactionManager.class);
+        when(manager.startSession(any(String.class))).thenReturn(session);
+        DuplicateStreamSequenceException collision = new DuplicateStreamSequenceException("stream", 42L);
+        when(journal.write(eq(session), any())).thenThrow(collision);
+        IllegalStateException cleanup = new IllegalStateException("cleanup failed");
+        if (phase.equals("close")) {
+            doThrow(cleanup).when(session).close();
+        } else {
+            doThrow(cleanup).when(manager).closeSession(any(String.class));
+        }
+        RuntimeException failure = assertThrows(RuntimeException.class,
+                () -> persistence(journal, audit, sequencer, manager).writeEntry(eventAt(42L).getData()));
+        if (phase.equals("close")) {
+            assertSame(collision, failure.getCause());
+            assertSame(cleanup, failure.getSuppressed()[0]);
+        } else {
+            assertSame(cleanup, failure);
+        }
+        verify(journal, org.mockito.Mockito.never()).getMajorityCommittedTail(any());
+        verify(manager).startSession(any(String.class));
+        verifyNoInteractions(audit);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void unsupportedWrapperCannotAuthorizeCleanupCarrier(boolean journalOnly) {
+        FeatureFlag.enable(Features.JOURNAL_EVENTS);
+        MongoDBSyncJournalEventStore journal = mock(MongoDBSyncJournalEventStore.class);
+        MongoDBSyncAuditRepository audit = mock(MongoDBSyncAuditRepository.class);
+        JournalEventSequencer sequencer = staleSequencer(journal);
+        ClientSession session = mock(ClientSession.class);
+        when(journal.write(eq(session), any())).thenReturn(Result.OK());
+        when(audit.save(eq(session), any())).thenReturn(Result.OK());
+        DuplicateStreamSequenceException collision = new DuplicateStreamSequenceException("stream", 42L);
+        io.flamingock.internal.common.core.external.ExecutionWrapper.SafelyRepeatableFailure cleanup =
+                new io.flamingock.internal.common.core.external.ExecutionWrapper.SafelyRepeatableFailure(collision);
+        io.flamingock.internal.common.core.external.ExecutionWrapper wrapper =
+                new io.flamingock.internal.common.core.external.ExecutionWrapper() {
+                    @Override
+                    public <C extends io.flamingock.internal.common.core.context.RuntimeContext, R> R wrapExecution(
+                            C context, java.util.function.Function<C, R> operation) {
+                        context.addDependency(new io.flamingock.internal.common.core.context.Dependency(
+                                ClientSession.class, session, false));
+                        operation.apply(context);
+                        throw cleanup;
+                    }
+                };
+        MongoDBSyncAuditPersistence persistence = new MongoDBSyncAuditPersistence(
+                new CommunityConfiguration(), audit, journal, sequencer, true, wrapper, true);
+        AuditEntry payload = eventAt(42L).getData();
+        assertSame(cleanup, assertThrows(RuntimeException.class,
+                () -> { if (journalOnly) { persistence.appendEventFrom(payload); } else { persistence.writeEntry(payload); } }));
+        verify(journal).write(eq(session), argThat(event -> event.getStreamSequence() == 42L));
+        verify(journal, org.mockito.Mockito.never()).getMajorityCommittedTail(any());
+        if (journalOnly) { verifyNoInteractions(audit); } else { verify(audit).save(session, payload); }
+    }
+
+    @Test
+    void optedInWrapperCannotAuthorizeDifferentOperationMarker() {
+        FeatureFlag.enable(Features.JOURNAL_EVENTS);
+        MongoDBSyncJournalEventStore journal = mock(MongoDBSyncJournalEventStore.class);
+        MongoDBSyncAuditRepository audit = mock(MongoDBSyncAuditRepository.class);
+        JournalEventSequencer sequencer = staleSequencer(journal);
+        ClientSession session = mock(ClientSession.class);
+        DuplicateStreamSequenceException collision = new DuplicateStreamSequenceException("stream", 42L);
+        when(journal.write(eq(session), any())).thenThrow(collision);
+        io.flamingock.internal.common.core.external.ExecutionWrapper.RepeatableFailureBoundary wrapper =
+                new io.flamingock.internal.common.core.external.ExecutionWrapper.RepeatableFailureBoundary() {
+                    @Override
+                    public <C extends io.flamingock.internal.common.core.context.RuntimeContext, R> R wrapExecution(
+                            C context, java.util.function.Function<C, R> operation) {
+                        throw new AssertionError("ordinary path should not be used");
+                    }
+                    @Override
+                    public <C extends io.flamingock.internal.common.core.context.RuntimeContext, R> R wrapRepeatableFailure(
+                            C context, java.util.function.Function<C, R> operation) {
+                        context.addDependency(new io.flamingock.internal.common.core.context.Dependency(
+                                ClientSession.class, session, false));
+                        try {
+                            return operation.apply(context);
+                        } catch (io.flamingock.internal.common.core.external.ExecutionWrapper.RepeatableOperationFailure marked) {
+                            throw new io.flamingock.internal.common.core.external.ExecutionWrapper.SafelyRepeatableFailure(
+                                    new io.flamingock.internal.common.core.external.ExecutionWrapper.RepeatableOperationFailure(
+                                            marked.getFailure()));
+                        }
+                    }
+                };
+        MongoDBSyncAuditPersistence persistence = new MongoDBSyncAuditPersistence(
+                new CommunityConfiguration(), audit, journal, sequencer, true, wrapper, true);
+        assertThrows(io.flamingock.internal.common.core.external.ExecutionWrapper.SafelyRepeatableFailure.class,
+                () -> persistence.writeEntry(eventAt(42L).getData()));
+        verify(journal).write(eq(session), argThat(event -> event.getStreamSequence() == 42L));
+        verify(journal, org.mockito.Mockito.never()).getMajorityCommittedTail(any());
+        verifyNoInteractions(audit);
+    }
+
+    @Test
+    void unsupportedWrapperCannotAuthorizeRawCollision() {
+        FeatureFlag.enable(Features.JOURNAL_EVENTS);
+        MongoDBSyncJournalEventStore journal = mock(MongoDBSyncJournalEventStore.class);
+        MongoDBSyncAuditRepository audit = mock(MongoDBSyncAuditRepository.class);
+        JournalEventSequencer sequencer = staleSequencer(journal);
+        DuplicateStreamSequenceException collision = new DuplicateStreamSequenceException("stream", 42L);
+        io.flamingock.internal.common.core.external.ExecutionWrapper wrapper =
+                new io.flamingock.internal.common.core.external.ExecutionWrapper() {
+                    @Override
+                    public <C extends io.flamingock.internal.common.core.context.RuntimeContext, R> R wrapExecution(
+                            C context, java.util.function.Function<C, R> operation) {
+                        throw collision;
+                    }
+                };
+        MongoDBSyncAuditPersistence persistence = new MongoDBSyncAuditPersistence(
+                new CommunityConfiguration(), audit, journal, sequencer, true, wrapper, true);
+        RuntimeException failure = assertThrows(RuntimeException.class,
+                () -> persistence.writeEntry(eventAt(42L).getData()));
+        assertSame(collision, failure.getCause());
+        verify(journal, org.mockito.Mockito.never()).getMajorityCommittedTail(any());
+        verifyNoInteractions(audit);
     }
 
     @Test
