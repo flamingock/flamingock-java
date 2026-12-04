@@ -190,7 +190,7 @@ public final class MockRunnerServerOld {
                     CloudTargetSystemAuditMarkType cloudStatus = operation != null
                             ? CloudTargetSystemAuditMarkType.valueOf(operation.name())
                             : CloudTargetSystemAuditMarkType.NONE;
-                    return new ChangeRequest(auditEntryExpectation.getChangeId(), cloudStatus, auditEntryExpectation.isTransactional());
+                    return new ChangeRequest(auditEntryExpectation.getChangeId(), cloudStatus, null, auditEntryExpectation.isTransactional(), false);
                 })
                 .collect(Collectors.toList());
 
@@ -218,7 +218,7 @@ public final class MockRunnerServerOld {
                     CloudTargetSystemAuditMarkType cloudStatus = operation != null
                             ? CloudTargetSystemAuditMarkType.valueOf(operation.name())
                             : CloudTargetSystemAuditMarkType.NONE;
-                    return new ChangeRequest(auditEntryExpectation.getChangeId(), cloudStatus, auditEntryExpectation.isTransactional());
+                    return new ChangeRequest(auditEntryExpectation.getChangeId(), cloudStatus, null, auditEntryExpectation.isTransactional(), false);
                 })
                 .collect(Collectors.toList());
 
@@ -409,7 +409,7 @@ public final class MockRunnerServerOld {
         // wire shape. Existing deprecated-flow tests preserve behaviour; multi-block tests use
         // MockExecutionPlanBuilder / MockRunnerServer directly.
         List<io.flamingock.cloud.api.request.StageBlockRequest> blocks = Collections.singletonList(
-                new io.flamingock.cloud.api.request.StageBlockRequest(io.flamingock.api.StageType.DEFAULT, stages));
+                new io.flamingock.cloud.api.request.StageBlockRequest(io.flamingock.api.StageCategory.DEFAULT, stages));
         return new ExecutionPlanRequest(executionPlanRequestResponse.getAcquiredForMillis(), blocks);
     }
 

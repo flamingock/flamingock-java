@@ -20,6 +20,7 @@ import io.flamingock.internal.common.core.error.validation.Validatable;
 import io.flamingock.internal.common.core.error.validation.ValidationError;
 
 import io.flamingock.api.StageType;
+import io.flamingock.api.StageCategory;
 import io.flamingock.internal.common.core.preview.PreviewStage;
 import io.flamingock.internal.core.pipeline.execution.ExecutableStage;
 import io.flamingock.internal.common.core.recovery.action.ChangeAction;
@@ -54,16 +55,20 @@ public abstract class AbstractLoadedStage implements Validatable<PipelineValidat
 
     private final String name;
 
+    private final StageCategory category;
+
     private final StageType type;
 
     private final Collection<AbstractLoadedChange> changes;
 
     public AbstractLoadedStage(String name,
+                               StageCategory category,
                                StageType type,
                                Collection<AbstractLoadedChange> changes,
                                StageValidationContext validationContext) {
         this.name = name;
-        this.type = type;
+        this.category = category;
+        this.type = type != null ? type : StageType.STANDARD;
         this.changes = changes;
         this.validationContext = validationContext;
     }
@@ -95,6 +100,10 @@ public abstract class AbstractLoadedStage implements Validatable<PipelineValidat
         return name;
     }
 
+    public StageCategory getCategory() {
+        return category;
+    }
+
     public StageType getType() {
         return type;
     }
@@ -104,29 +113,20 @@ public abstract class AbstractLoadedStage implements Validatable<PipelineValidat
     }
 
     /**
-     * Returns a new instance of the same concrete stage type carrying the provided changes
-     * instead of this stage's current changes. Name, type, and the per-subclass validation
+     * Returns a new instance of the same concrete stage category carrying the provided changes
+     * instead of this stage's current changes. Name, category, and the per-subclass validation
      * context are preserved.
      *
      * <p>Used at runtime construction time to materialize a stage with a filtered subset
      * of changes without mutating the original {@code AbstractLoadedStage} (whose
      * {@code changes} collection is final and immutable post-construction). The copy is
-     * produced by reflecting on the concrete subclass to find its public
-     * {@code (String, StageType, Collection)} constructor — every concrete subclass
-     * ({@link DefaultLoadedStage}, {@link LegacyLoadedStage}, {@link SystemLoadedStage})
-     * exposes one.
+     * produced by the concrete subclass so each stage category can preserve exactly the state it owns.
      */
     public AbstractLoadedStage withChanges(Collection<AbstractLoadedChange> newChanges) {
-        try {
-            return getClass()
-                    .getConstructor(String.class, StageType.class, Collection.class)
-                    .newInstance(getName(), getType(), newChanges);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(
-                    "Cannot copy stage [" + getName() + "] of type " + getClass().getName()
-                            + " with filtered changes", e);
-        }
+        return copyWithChanges(newChanges);
     }
+
+    protected abstract AbstractLoadedStage copyWithChanges(Collection<AbstractLoadedChange> newChanges);
 
 
 
@@ -177,6 +177,7 @@ public abstract class AbstractLoadedStage implements Validatable<PipelineValidat
     @Override
     public String toString() {
         return "LoadedStage{" + "name='" + name + '\'' +
+                ", type=" + getType() +
                 ", loadedChanges=" + changes +
                 '}';
     }
@@ -219,14 +220,14 @@ public abstract class AbstractLoadedStage implements Validatable<PipelineValidat
                     .map(LoadedChangeBuilder::build)
                     .sorted()
                     .collect(Collectors.toList());
-            switch(previewStage.getType()) {
+            switch(previewStage.getCategory()) {
                 case LEGACY:
-                    return new LegacyLoadedStage(previewStage.getName(), previewStage.getType(), loadedChanges);
+                    return new LegacyLoadedStage(previewStage.getName(), previewStage.getCategory(), loadedChanges);
                 case SYSTEM:
-                    return new SystemLoadedStage(previewStage.getName(), previewStage.getType(), loadedChanges);
+                    return new SystemLoadedStage(previewStage.getName(), previewStage.getCategory(), loadedChanges);
                 case DEFAULT:
                 default:
-                    return new DefaultLoadedStage(previewStage.getName(), previewStage.getType(), loadedChanges);
+                    return new DefaultLoadedStage(previewStage.getName(), previewStage.getCategory(), previewStage.getType(), loadedChanges);
             }
 
         }

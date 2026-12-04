@@ -16,6 +16,7 @@
 package io.flamingock.core.processor;
 
 import com.fasterxml.jackson.databind.SerializationFeature;
+import io.flamingock.api.StageType;
 import io.flamingock.core.processor.util.MetadataModuleIdentity;
 import io.flamingock.internal.common.core.change.RecoveryDescriptor;
 import io.flamingock.internal.common.core.metadata.FlamingockMetadata;
@@ -401,7 +402,7 @@ class MultiModuleProcessingIT {
 
     /**
      * Locate the module's generated metadata.json, parse it, append a {@link PreviewStage}
-     * of type {@link io.flamingock.api.StageType#LEGACY} carrying one stub change per supplied
+     * of type {@link io.flamingock.api.StageCategory#LEGACY} carrying one stub change per supplied
      * id, and persist back. Mirrors {@link #injectIdenticalSystemChange} but for the legacy
      * branch of the aggregator.
      */
@@ -433,7 +434,8 @@ class MultiModuleProcessingIT {
 
         PreviewStage legacyStage = new PreviewStage(
                 stageName,
-                io.flamingock.api.StageType.LEGACY,
+                io.flamingock.api.StageCategory.LEGACY,
+                StageType.STANDARD,
                 "Synthetic legacy stage for tests",
                 null, null,
                 changes);
@@ -455,7 +457,7 @@ class MultiModuleProcessingIT {
     private static List<PreviewStage> legacyStagesOf(PreviewPipeline pipeline) {
         if (pipeline == null || pipeline.getStages() == null) return Collections.emptyList();
         return pipeline.getStages().stream()
-                .filter(s -> s.getType() == io.flamingock.api.StageType.LEGACY)
+                .filter(s -> s.getCategory() == io.flamingock.api.StageCategory.LEGACY)
                 .collect(Collectors.toList());
     }
 

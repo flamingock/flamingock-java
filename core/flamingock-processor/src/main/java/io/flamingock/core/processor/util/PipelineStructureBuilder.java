@@ -16,6 +16,7 @@
 package io.flamingock.core.processor.util;
 
 import io.flamingock.api.StageType;
+import io.flamingock.api.StageCategory;
 import io.flamingock.api.annotations.EnableFlamingock;
 import io.flamingock.api.annotations.Stage;
 import io.flamingock.internal.common.core.change.ChangeDescriptor;
@@ -58,8 +59,7 @@ import java.util.stream.Collectors;
  *       not declarable in YAML or annotations.</li>
  *   <li>Legacy stage: built from changes flagged {@link CodePreviewChange#isLegacy()};
  *       inserted before all DEFAULT stages.</li>
- *   <li>DEFAULT stages: declared inline (annotation) or in YAML; YAML may also declare
- *       LEGACY stages (max 1).</li>
+ *   <li>DEFAULT stages: declared inline (annotation) or in YAML.</li>
  * </ul>
  */
 public final class PipelineStructureBuilder {
@@ -132,7 +132,7 @@ public final class PipelineStructureBuilder {
                 : stageAnnotation.name();
         String description = stageAnnotation.description().isEmpty()
                 ? null : stageAnnotation.description();
-        return buildStage(name, description, StageType.DEFAULT, location, changesByPackage);
+        return buildStage(name, description, StageCategory.DEFAULT, stageAnnotation.type(), location, changesByPackage);
     }
 
     // ---------------------------------------------------------------- YAML source
@@ -149,7 +149,7 @@ public final class PipelineStructureBuilder {
             @SuppressWarnings("unchecked")
             List<Map<String, String>> stageList = (List<Map<String, String>>) pipelineMap.get("stages");
 
-            validateYamlStageTypes(stageList);
+            validateYamlUsesStageType(stageList);
 
             List<PreviewStage> stages = new ArrayList<>();
             for (Map<String, String> stageMap : stageList) {
@@ -171,7 +171,10 @@ public final class PipelineStructureBuilder {
                 ? PathResolver.deriveNameFromLocation(location)
                 : rawName;
         return buildStage(name, stageMap.get("description"),
-                StageType.from(stageMap.get("type")), location, changesByPackage);
+                StageCategory.DEFAULT,
+                StageType.from(stageMap.get("type")),
+                location,
+                changesByPackage);
     }
 
     // ---------------------------------------------------------------- shared stage build
@@ -183,6 +186,7 @@ public final class PipelineStructureBuilder {
      */
     private PreviewStage buildStage(String name,
                                     String description,
+                                    StageCategory category,
                                     StageType type,
                                     String location,
                                     Map<String, List<CodePreviewChange>> changesByPackage) {
@@ -204,9 +208,10 @@ public final class PipelineStructureBuilder {
             logger.verbose("Resources directory: " + resourcesDir);
         }
 
-        return PreviewStage.defaultBuilder(type)
+        return PreviewStage.defaultBuilder(category)
                 .setName(name)
                 .setDescription(description)
+                .setType(type)
                 .setSourcesRoots(sourceRoots)
                 .setSourcesPackage(sourcesPackage)
                 .setResourcesRoot(resourcesRoot)
@@ -242,7 +247,7 @@ public final class PipelineStructureBuilder {
             return Optional.empty();
         }
         logger.verbose("Building stage: " + PipelineHelper.LEGACY_STAGE_ID);
-        PreviewStage legacyStage = PreviewStage.defaultBuilder(StageType.LEGACY)
+        PreviewStage legacyStage = PreviewStage.defaultBuilder(StageCategory.LEGACY)
                 .setName(PipelineHelper.LEGACY_STAGE_ID)
                 .setDescription("Flamingock legacy stage")
                 .setSourcesRoots(sourceRoots)
@@ -255,7 +260,7 @@ public final class PipelineStructureBuilder {
     }
 
     private PreviewPipeline assemble(List<CodePreviewChange> systemChanges, List<PreviewStage> stages) {
-        stages.sort(PipelineStructureBuilder::compareStagesByTypePriority);
+        stages.sort(PipelineStructureBuilder::compareStagesByCategoryPriority);
         return buildSystemStageIfNeeded(systemChanges)
                 .map(systemStage -> new PreviewPipeline(systemStage, stages))
                 .orElseGet(() -> new PreviewPipeline(stages));
@@ -286,32 +291,25 @@ public final class PipelineStructureBuilder {
         }
     }
 
-    private static void validateYamlStageTypes(List<Map<String, String>> stageList) {
-        int system = 0;
-        int legacy = 0;
+    private static void validateYamlUsesStageType(List<Map<String, String>> stageList) {
         for (Map<String, String> stageMap : stageList) {
-            StageType type = StageType.from(stageMap.get("type"));
-            if (type == StageType.SYSTEM && ++system > 1) {
+            String legacyMode = stageMap.get("mode");
+            if (legacyMode != null && !legacyMode.trim().isEmpty()) {
                 throw new RuntimeException(
-                        "Multiple SYSTEM stages are not allowed in YAML pipeline. "
-                                + "Only one stage with type 'system' is permitted.");
-            }
-            if (type == StageType.LEGACY && ++legacy > 1) {
-                throw new RuntimeException(
-                        "Multiple LEGACY stages are not allowed in YAML pipeline. "
-                                + "Only one stage with type 'legacy' is permitted.");
+                        "Stage field 'mode' is no longer supported in YAML pipeline configuration. "
+                                + "Use 'type' to configure stage repeatability.");
             }
         }
     }
 
     /** Priority: SYSTEM=0, LEGACY=1, DEFAULT=2. SYSTEM is wrapped separately so the only
      *  values that ever reach the comparator are LEGACY and DEFAULT. */
-    private static int compareStagesByTypePriority(PreviewStage a, PreviewStage b) {
-        return stageTypePriority(a.getType()) - stageTypePriority(b.getType());
+    private static int compareStagesByCategoryPriority(PreviewStage a, PreviewStage b) {
+        return stageCategoryPriority(a.getCategory()) - stageCategoryPriority(b.getCategory());
     }
 
-    private static int stageTypePriority(StageType type) {
-        switch (type) {
+    private static int stageCategoryPriority(StageCategory category) {
+        switch (category) {
             case SYSTEM:  return 0;
             case LEGACY:  return 1;
             case DEFAULT: return 2;

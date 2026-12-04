@@ -16,6 +16,7 @@
 package io.flamingock.internal.common.core.preview;
 
 import io.flamingock.api.StageType;
+import io.flamingock.api.StageCategory;
 import io.flamingock.internal.common.core.preview.builder.PreviewChangeBuilder;
 import io.flamingock.internal.common.core.template.ChangeTemplateFileContent;
 import io.flamingock.internal.util.FileUtil;
@@ -39,7 +40,9 @@ public class PreviewStage {
 
     private String name;
 
-    private StageType type;
+    private StageCategory category;
+
+    private StageType type = StageType.STANDARD;
 
     private String description;
 
@@ -55,12 +58,14 @@ public class PreviewStage {
 
     //TODO it shouldn't be public
     public PreviewStage(String name,
+                        StageCategory category,
                         StageType type,
                         String description,
                         String sourcesPackage,
                         String resourcesDir,
                         Collection<? extends AbstractPreviewChange> changes) {
         this.name = name;
+        this.category = category;
         this.type = type;
         this.description = description;
         this.sourcesPackage = sourcesPackage;
@@ -68,8 +73,8 @@ public class PreviewStage {
         this.changes = changes;
     }
 
-    public static DefaultBuilder defaultBuilder(StageType type) {
-        return new DefaultBuilder(type);
+    public static DefaultBuilder defaultBuilder(StageCategory category) {
+        return new DefaultBuilder(category);
     }
 
     public static SystemPreviewStage.SystemBuilder systemBuilder() {
@@ -85,6 +90,14 @@ public class PreviewStage {
 
     public void setName(String name) {
         this.name = name;
+    }
+
+    public StageCategory getCategory() {
+        return category;
+    }
+
+    public void setCategory(StageCategory category) {
+        this.category = category;
     }
 
     public StageType getType() {
@@ -144,7 +157,8 @@ public class PreviewStage {
     @Override
     public String toString() {
         return "PreviewStage{" + "name='" + name + '\'' +
-                ", type=" + type +
+                ", category=" + category +
+                ", type=" + getType() +
                 ", description='" + description + '\'' +
                 ", sourcesPackage='" + sourcesPackage + '\'' +
                 ", resourcesDir='" + resourcesDir + '\'' +
@@ -155,10 +169,10 @@ public class PreviewStage {
 
     public static class DefaultBuilder extends AbstractBuilder<PreviewStage> {
 
-        private final StageType type;
+        private final StageCategory category;
 
-        protected DefaultBuilder(StageType type) {
-            this.type = type;
+        protected DefaultBuilder(StageCategory category) {
+            this.category = category;
         }
 
 
@@ -169,7 +183,11 @@ public class PreviewStage {
                                              String sourcesPackage,
                                              String resourcesDir,
                                              Collection<AbstractPreviewChange> allDescriptors) {
-            return new PreviewStage(name, type, description, sourcesPackage, resourcesDir, allDescriptors);
+            StageType effectiveType = category == StageCategory.DEFAULT ? getType() : StageType.STANDARD;
+            if (effectiveType == StageType.RUN_ALWAYS && allDescriptors != null) {
+                allDescriptors.forEach(change -> change.setRunAlways(true));
+            }
+            return new PreviewStage(name, category, effectiveType, description, sourcesPackage, resourcesDir, allDescriptors);
         }
     }
 
@@ -199,6 +217,7 @@ public class PreviewStage {
         private String resourcesRoot;
         private Collection<String> sourcesRoots;
         private Collection<? extends AbstractPreviewChange> changes;
+        private StageType type = StageType.STANDARD;
         private boolean parallel = false;
 
         protected AbstractBuilder() {
@@ -225,6 +244,15 @@ public class PreviewStage {
         public AbstractBuilder<T> setDescription(String description) {
             this.description = description;
             return this;
+        }
+
+        public AbstractBuilder<T> setType(StageType type) {
+            this.type = type;
+            return this;
+        }
+
+        protected StageType getType() {
+            return type;
         }
 
         /**
@@ -336,7 +364,6 @@ public class PreviewStage {
             Collection<AbstractPreviewChange> templatedChangesDescriptors = getTemplatedChangeDescriptors(resourcesDirectories);
             Collection<AbstractPreviewChange> allDescriptors = Stream.concat(templatedChangesDescriptors.stream(), changeClassesList.stream())
                     .collect(Collectors.toList());
-
 
             return buildInstance(name, description, sourcesPackage, resourcesDir, allDescriptors);
         }

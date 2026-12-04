@@ -15,6 +15,7 @@
  */
 package io.flamingock.targetsystem.sql;
 
+import io.flamingock.api.StageCategory;
 import io.flamingock.api.StageType;
 import io.flamingock.api.annotations.TargetSystem;
 import io.flamingock.internal.common.core.metadata.FlamingockMetadata;
@@ -107,7 +108,8 @@ public class PipelineTestHelper {
 
         PreviewStage stage = new PreviewStage(
                 stageName,
-                StageType.DEFAULT,
+                StageCategory.DEFAULT,
+                StageType.STANDARD,
                 "some description",
                 null,
                 null,

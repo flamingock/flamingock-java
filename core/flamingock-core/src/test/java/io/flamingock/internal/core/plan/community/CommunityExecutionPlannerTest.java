@@ -18,7 +18,12 @@ package io.flamingock.internal.core.plan.community;
 import io.flamingock.internal.common.core.audit.AuditEntry;
 import io.flamingock.internal.common.core.audit.AuditTxType;
 import io.flamingock.api.RecoveryStrategy;
+import io.flamingock.api.StageCategory;
 import io.flamingock.internal.common.core.change.RecoveryDescriptor;
+import io.flamingock.internal.common.core.response.data.ChangeResult;
+import io.flamingock.internal.common.core.response.data.ChangeStatus;
+import io.flamingock.internal.common.core.response.data.StageResult;
+import io.flamingock.internal.common.core.response.data.StageState;
 import io.flamingock.internal.core.runtime.ExecutionRuntime;
 import io.flamingock.internal.common.core.recovery.RecoveryIssue;
 import io.flamingock.internal.core.configuration.core.CoreConfigurable;
@@ -195,12 +200,38 @@ class CommunityExecutionPlannerTest {
     }
 
     @Test
+    @DisplayName("Should execute runAlways change even when audit says already applied")
+    void shouldExecuteRunAlwaysChangeWhenAlreadyApplied() {
+        AbstractLoadedChange change = mockLoadedChange("change-1");
+        when(change.isRunAlways()).thenReturn(true);
+        AbstractLoadedStage stage = mockStage("stage-1", change);
+
+        Map<String, AuditEntry> snapshot = new HashMap<>();
+        snapshot.put("change-1", buildAuditEntry("change-1", AuditEntry.Status.APPLIED, null));
+        when(auditReader.getAuditSnapshotByChangeId()).thenReturn(snapshot);
+        when(lockService.upsert(any(), any(), anyLong()))
+                .thenReturn(new LockAcquisition(RunnerId.fromString("test-runner"), 60000L));
+
+        PipelineRun pipelineRun = PipelineRun.of(Collections.singletonList(stage));
+        ExecutionPlan plan = planner.getNextExecution(pipelineRun);
+
+        assertFalse(plan.isAborted());
+        assertTrue(plan.isExecutionRequired());
+        assertEquals(io.flamingock.internal.common.core.recovery.action.ChangeAction.APPLY,
+                plan.getExecutableStages().get(0).getChanges().get(0).getAction());
+        assertEquals(io.flamingock.internal.common.core.response.data.ChangeStatus.NOT_REACHED,
+                pipelineRun.getStageRun("stage-1").getResult().getChanges().get(0).getStatus(),
+                "runAlways changes must not be stamped as ALREADY_APPLIED from audit");
+        verify(lockService).upsert(any(), any(), anyLong());
+    }
+
+    @Test
     @DisplayName("Should return CONTINUE when every block is terminal+successful (multi-block, all done)")
     void shouldReturnContinueWhenAllBlocksAreSuccessful() {
         AbstractLoadedChange systemChange = mockLoadedChange("sys-c1");
         AbstractLoadedChange userChange = mockLoadedChange("user-c1");
-        AbstractLoadedStage systemStage = mockTypedStage("flamingock-system-stage", io.flamingock.api.StageType.SYSTEM, systemChange);
-        AbstractLoadedStage userStage = mockTypedStage("changes", io.flamingock.api.StageType.DEFAULT, userChange);
+        AbstractLoadedStage systemStage = mockTypedStage("flamingock-system-stage", io.flamingock.api.StageCategory.SYSTEM, systemChange);
+        AbstractLoadedStage userStage = mockTypedStage("changes", io.flamingock.api.StageCategory.DEFAULT, userChange);
 
         PipelineRun pipelineRun = PipelineRun.of(java.util.Arrays.asList(systemStage, userStage));
         // Both stages completed in this run.
@@ -228,8 +259,8 @@ class CommunityExecutionPlannerTest {
     void shouldReturnAbortWhenAnEarlierBlockHasFailures() {
         AbstractLoadedChange systemChange = mockLoadedChange("sys-c1");
         AbstractLoadedChange userChange = mockLoadedChange("user-c1");
-        AbstractLoadedStage systemStage = mockTypedStage("flamingock-system-stage", io.flamingock.api.StageType.SYSTEM, systemChange);
-        AbstractLoadedStage userStage = mockTypedStage("changes", io.flamingock.api.StageType.DEFAULT, userChange);
+        AbstractLoadedStage systemStage = mockTypedStage("flamingock-system-stage", io.flamingock.api.StageCategory.SYSTEM, systemChange);
+        AbstractLoadedStage userStage = mockTypedStage("changes", io.flamingock.api.StageCategory.DEFAULT, userChange);
 
         PipelineRun pipelineRun = PipelineRun.of(java.util.Arrays.asList(systemStage, userStage));
         // System block fails — earlier block's failure must block downstream work.
@@ -248,8 +279,8 @@ class CommunityExecutionPlannerTest {
     void shouldMarkUpToDateBlockAndPlanFromNextBlock() {
         AbstractLoadedChange legacyChange = mockLoadedChange("legacy-c1");
         AbstractLoadedChange userChange = mockLoadedChange("user-c1");
-        AbstractLoadedStage legacyStage = mockTypedStage("flamingock-legacy-stage", io.flamingock.api.StageType.LEGACY, legacyChange);
-        AbstractLoadedStage userStage = mockTypedStage("changes", io.flamingock.api.StageType.DEFAULT, userChange);
+        AbstractLoadedStage legacyStage = mockTypedStage("flamingock-legacy-stage", io.flamingock.api.StageCategory.LEGACY, legacyChange);
+        AbstractLoadedStage userStage = mockTypedStage("changes", io.flamingock.api.StageCategory.DEFAULT, userChange);
 
         PipelineRun pipelineRun = PipelineRun.of(java.util.Arrays.asList(legacyStage, userStage));
         // Legacy stages are NOT_STARTED in the runtime view but the audit says their changes are
@@ -292,8 +323,8 @@ class CommunityExecutionPlannerTest {
     void shouldPlanFromActiveBlockSkippingEarlierSuccessfulBlock() {
         AbstractLoadedChange systemChange = mockLoadedChange("sys-c1");
         AbstractLoadedChange userChange = mockLoadedChange("user-c1");
-        AbstractLoadedStage systemStage = mockTypedStage("flamingock-system-stage", io.flamingock.api.StageType.SYSTEM, systemChange);
-        AbstractLoadedStage userStage = mockTypedStage("changes", io.flamingock.api.StageType.DEFAULT, userChange);
+        AbstractLoadedStage systemStage = mockTypedStage("flamingock-system-stage", io.flamingock.api.StageCategory.SYSTEM, systemChange);
+        AbstractLoadedStage userStage = mockTypedStage("changes", io.flamingock.api.StageCategory.DEFAULT, userChange);
 
         PipelineRun pipelineRun = PipelineRun.of(java.util.Arrays.asList(systemStage, userStage));
         // System block done; DEFAULT block (user stages) still pending.
@@ -315,6 +346,50 @@ class CommunityExecutionPlannerTest {
     }
 
     @Test
+    @DisplayName("Should not re-plan a completed runAlways stage before a later stage in the same block")
+    void shouldNotReplanCompletedRunAlwaysStageBeforeLaterStageInSameBlock() {
+        AbstractLoadedChange runAlwaysChange = mockLoadedChange("run-always-c1");
+        when(runAlwaysChange.isRunAlways()).thenReturn(true);
+        AbstractLoadedChange standardChange = mockLoadedChange("standard-c1");
+        AbstractLoadedStage runAlwaysStage = mockTypedStage("run-always", StageCategory.DEFAULT, runAlwaysChange);
+        AbstractLoadedStage standardStage = mockTypedStage("standard", StageCategory.DEFAULT, standardChange);
+
+        PipelineRun pipelineRun = PipelineRun.of(java.util.Arrays.asList(runAlwaysStage, standardStage));
+
+        Map<String, AuditEntry> snapshot = new HashMap<>();
+        snapshot.put("run-always-c1", buildAuditEntry("run-always-c1", AuditEntry.Status.APPLIED, null));
+        when(auditReader.getAuditSnapshotByChangeId()).thenReturn(snapshot);
+        when(lockService.upsert(any(), any(), anyLong()))
+                .thenReturn(new LockAcquisition(RunnerId.fromString("test-runner"), 60000L));
+
+        ExecutionPlan firstPlan = planner.getNextExecution(pipelineRun);
+
+        assertFalse(firstPlan.isAborted());
+        assertTrue(firstPlan.isExecutionRequired());
+        assertEquals("run-always", firstPlan.getExecutableStages().get(0).getName());
+        firstPlan.close();
+        verify(runAlwaysStage, times(2)).applyActions(any());
+
+        pipelineRun.markStageCompleted("run-always", StageResult.builder()
+                .stageId("run-always").stageName("run-always")
+                .state(StageState.COMPLETED)
+                .addChange(ChangeResult.builder()
+                        .changeId("run-always-c1")
+                        .status(ChangeStatus.APPLIED)
+                        .build())
+                .build());
+
+        ExecutionPlan plan = planner.getNextExecution(pipelineRun);
+
+        assertFalse(plan.isAborted());
+        assertTrue(plan.isExecutionRequired());
+        assertEquals("standard", plan.getExecutableStages().get(0).getName());
+        verify(runAlwaysStage, times(2)).applyActions(any());
+        verify(standardStage, atLeastOnce()).applyActions(any());
+        plan.close();
+    }
+
+    @Test
     @DisplayName("Should enrich an operation-touched stage with audit-only changes (parallel-runner / external-marking scenario)")
     void shouldEnrichOperationTouchedStageWithAuditOnlyChanges() {
         // Stage has 2 changes. Operation applied c1 this run (state=COMPLETED, c1=APPLIED record).
@@ -324,7 +399,7 @@ class CommunityExecutionPlannerTest {
         // the operation's c1=APPLIED record or the stage's state.
         AbstractLoadedChange c1 = mockLoadedChange("c1");
         AbstractLoadedChange c2 = mockLoadedChange("c2");
-        AbstractLoadedStage stage = mockTypedStage("only-stage", io.flamingock.api.StageType.DEFAULT, c1, c2);
+        AbstractLoadedStage stage = mockTypedStage("only-stage", io.flamingock.api.StageCategory.DEFAULT, c1, c2);
 
         PipelineRun pipelineRun = PipelineRun.of(java.util.Collections.singletonList(stage));
         // Simulate operation's view: stage finished with only c1 recorded as APPLIED.
@@ -386,12 +461,12 @@ class CommunityExecutionPlannerTest {
     }
 
     private static AbstractLoadedStage mockTypedStage(String name,
-                                                      io.flamingock.api.StageType type,
+                                                      io.flamingock.api.StageCategory category,
                                                       AbstractLoadedChange... changes) {
         AbstractLoadedStage stage = mock(AbstractLoadedStage.class);
         when(stage.getName()).thenReturn(name);
-        if (type != null) {
-            when(stage.getType()).thenReturn(type);
+        if (category != null) {
+            when(stage.getCategory()).thenReturn(category);
         }
         List<AbstractLoadedChange> changeList = java.util.Arrays.asList(changes);
         when(stage.getChanges()).thenReturn(changeList);
