@@ -25,60 +25,93 @@ import io.flamingock.internal.common.core.preview.builder.CodePreviewChangeBuild
 
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * Contributes the core system changes that must run on every application startup, unconditionally - unlike
  * the Mongock importer, they are not discovered from a user annotation, because they do not depend on any
  * module the user chose to add.
  * <p>
- * Currently contributes only the audit-cleanup system change (compacts the audit store to one record per
- * change). Deliberately references {@code io.flamingock.internal.core.system.AuditCleanupChange} and
- * {@code AuditCompactor} by fully-qualified string name rather than by class literal.
- * {@code flamingock-processor} must stay free of a compile dependency on {@code flamingock-core}: this
- * module's own compile classpath doubles as every consuming project's annotation-processor classpath, so
- * pulling flamingock-core in here would leak it onto that classpath for every project that merely applies
- * the processor - changing what else the processor can see and resolve while it runs (see
- * {@code MultiModuleProcessingIT#builderClass} for a validator that depends on flamingock-core being
- * absent from exactly this classpath). A test in {@code flamingock-core}'s test scope (which may safely
- * depend on {@code flamingock-processor} - test classpath never leaks to consumers) diffs the real class
- * literal against {@link #getSystemChanges()} to catch drift between the two at build time.
+ * Each entry's id/order/class/method/param-type lives together as one {@link SystemChangeSpec} in
+ * {@link #SPECS}, rather than as scattered hand-written constants per change - adding a system change is
+ * one new list entry, not several hand-matched declarations. Currently contributes only the audit-cleanup
+ * system change (compacts the audit store to one record per change); the journal-backfill system change
+ * this one is designed to run after does not exist yet.
+ * <p>
+ * Deliberately references system change classes (e.g.
+ * {@code io.flamingock.internal.core.system.AuditCleanupChange}) and their apply-method parameter types by
+ * fully-qualified string name rather than by class literal. {@code flamingock-processor} must stay free of
+ * a compile dependency on {@code flamingock-core}: this module's own compile classpath doubles as every
+ * consuming project's annotation-processor classpath, so pulling flamingock-core in here would leak it onto
+ * that classpath for every project that merely applies the processor - changing what else the processor
+ * can see and resolve while it runs (see {@code MultiModuleProcessingIT#builderClass} for a validator that
+ * depends on flamingock-core being absent from exactly this classpath). A test in {@code flamingock-core}'s
+ * test scope (which may safely depend on {@code flamingock-processor} - test classpath never leaks to
+ * consumers) diffs the real class literals against {@link #getSystemChanges()} to catch drift between the
+ * two at build time.
  * <p>
  * Reserved order sequence: Mongock import {@code "00100"} (conditional, contributed by
  * {@code MongockAnnotationProcessorPlugin} when {@code mongock-support} is present), journal backfill
- * {@code "00200"} (not yet contributed - no system change exists for it), audit cleanup {@code "00300"}.
- * Resolves against the reserved {@link PipelineHelper#AUDIT_STORE_TARGET_SYSTEM} alias, since it operates
- * on the audit store itself rather than on a target system the user declared.
+ * {@code "00200"} (reserved - no system change exists for it yet), audit cleanup {@code "00300"}. Each
+ * entry here resolves against the reserved {@link PipelineHelper#AUDIT_STORE_TARGET_SYSTEM} alias, since
+ * they operate on the audit store itself rather than on a target system the user declared.
  */
 public final class CoreSystemChangeProvider {
 
-    // Must match io.flamingock.internal.core.system.AuditCleanupChange.class.getName()
-    private static final String AUDIT_CLEANUP_CHANGE_CLASS = "io.flamingock.internal.core.system.AuditCleanupChange";
-
-    // Must match io.flamingock.internal.core.external.store.AuditCompactor.class.getName()
-    private static final String AUDIT_COMPACTOR_CLASS = "io.flamingock.internal.core.external.store.AuditCompactor";
-
     private static final TargetSystemDescriptor AUDIT_STORE_TARGET_SYSTEM =
             new TargetSystemDescriptor(PipelineHelper.AUDIT_STORE_TARGET_SYSTEM);
+
+    /**
+     * One entry per core system change. Must stay in sync with the real system change classes in
+     * {@code flamingock-core} - a test there enforces that.
+     */
+    private static final List<SystemChangeSpec> SPECS = Collections.singletonList(
+            new SystemChangeSpec(
+                    "compact-audit-store",
+                    "00300",
+                    "io.flamingock.internal.core.system.AuditCleanupChange",
+                    "compactAuditStore",
+                    "io.flamingock.internal.core.external.store.AuditCompactor")
+    );
 
     private CoreSystemChangeProvider() {
     }
 
     public static List<CodePreviewChange> getSystemChanges() {
-        return Collections.singletonList(buildAuditCleanupChange());
+        return SPECS.stream()
+                .map(CoreSystemChangeProvider::buildSystemChange)
+                .collect(Collectors.toList());
     }
 
-    private static CodePreviewChange buildAuditCleanupChange() {
+    private static CodePreviewChange buildSystemChange(SystemChangeSpec spec) {
         CodePreviewChangeBuilder builder = CodePreviewChangeBuilder.instance();
-        builder.setId("compact-audit-store");
-        builder.setOrder("00300");
+        builder.setId(spec.id);
+        builder.setOrder(spec.order);
         builder.setAuthor("flamingock-team");
         builder.setTargetSystem(AUDIT_STORE_TARGET_SYSTEM);
         builder.setTransactionalFlag(true);
         builder.setSystem(true);
         builder.setRecovery(RecoveryDescriptor.getDefault());
-        builder.setSourceClassPath(AUDIT_CLEANUP_CHANGE_CLASS);
+        builder.setSourceClassPath(spec.sourceClass);
         builder.setConstructor(PreviewConstructor.getDefault());
-        builder.setApplyMethod(new PreviewMethod("compactAuditStore", Collections.singletonList(AUDIT_COMPACTOR_CLASS)));
+        builder.setApplyMethod(new PreviewMethod(spec.applyMethod, Collections.singletonList(spec.applyMethodParam)));
         return builder.build();
+    }
+
+    /** One system change's id, order, source class, apply method and its single apply-method parameter type. */
+    private static final class SystemChangeSpec {
+        final String id;
+        final String order;
+        final String sourceClass;
+        final String applyMethod;
+        final String applyMethodParam;
+
+        SystemChangeSpec(String id, String order, String sourceClass, String applyMethod, String applyMethodParam) {
+            this.id = id;
+            this.order = order;
+            this.sourceClass = sourceClass;
+            this.applyMethod = applyMethod;
+            this.applyMethodParam = applyMethodParam;
+        }
     }
 }
