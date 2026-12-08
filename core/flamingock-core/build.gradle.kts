@@ -15,6 +15,11 @@ dependencies {
 
 
     testImplementation(project(":utils:test-util"))
+    // Test-only: used by CoreSystemChangeRegistrationTest to diff SystemChangeClasses.ALL against
+    // CoreSystemChangeProvider's registered sources. Safe because test classpath never leaks to
+    // consuming projects - the actual constraint (flamingock-processor's compile classpath doubling as
+    // every consumer's annotation-processor classpath) is on its main classpath, untouched here.
+    testImplementation(project(":core:flamingock-processor"))
 }
 
 description = "Core engine and orchestration logic for executing versioned changes across distributed systems"
